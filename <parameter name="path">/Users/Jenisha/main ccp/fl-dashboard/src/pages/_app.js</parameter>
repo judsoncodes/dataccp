@@ -1,0 +1,9 @@
+
+<parameter name="content">import '../css/styles.css';
+
+function App(props) {
+  return props.Component(props.pageProps);
+}
+
+module.exports = App;
+</parameter>

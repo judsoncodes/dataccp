@@ -1,0 +1,60 @@
+<parameter name="content">#!/usr/bin/env python3
+import subprocess
+import sys
+import time
+import urllib.request
+import json
+
+# Change to the server directory
+os.chdir('/Users/Jenisha/main ccp/fl-server')
+
+# Start the server
+print("Starting FL Server...")
+process = subprocess.Popen(
+    [sys.executable, 'main.py'],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE
+)
+
+# Wait for server to start
+time.sleep(3)
+
+# Test the server
+try:
+    print("Testing server endpoints...")
+    response = urllib.request.urlopen('http://localhost:8000/health')
+    data = json.loads(response.read().decode())
+    print("Health check:", data)
+    
+    response = urllib.request.urlopen('http://localhost:8000/')
+    data = json.loads(response.read().decode())
+    print("Root endpoint:", data)
+    
+    response = urllib.request.urlopen('http://localhost:8000/model/global')
+    data = json.loads(response.read().decode())
+    print("Model version:", data.get('model_version'))
+    print("Client count:", data.get('client_count'))
+    
+    print("\nServer is running successfully!")
+    print("Endpoints available:")
+    print("  - GET http://localhost:8000/")
+    print("  - GET http://localhost:8000/health")
+    print("  - GET http://localhost:8000/model/global")
+    print("  - GET http://localhost:8000/stats")
+    print("  - WS ws://localhost:8000/ws/{client_id}")
+    
+except Exception as e:
+    print(f"Error testing server: {e}")
+    print("Server may still be starting...")
+
+# Keep running
+print("\nServer process running in background (PID:", process.pid, ")")
+print("Press Ctrl+C to stop")
+try:
+    process.wait()
+except KeyboardInterrupt:
+    print("\nStopping server...")
+    process.terminate()
+    process.wait()
+    print("Server stopped")
+</parameter>

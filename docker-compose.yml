@@ -1,0 +1,61 @@
+version: '3.8'
+
+services:
+  # Federated Learning Server
+  fl-server:
+    build:
+      context: ./fl-server
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Federated Learning Client
+  fl-client:
+    build:
+      context: ./fl-client
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_SERVER_URL=http://localhost:8000
+      - REACT_APP_WEBSOCKET_URL=http://localhost:8000
+    restart: unless-stopped
+    depends_on:
+      - fl-server
+
+  # Federated Learning Dashboard
+  fl-dashboard:
+    build:
+      context: ./fl-dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3000"
+    environment:
+      - NEXT_PUBLIC_SERVER_URL=http://localhost:8000
+      - NEXT_PUBLIC_WEBSOCKET_URL=http://localhost:8000
+    restart: unless-stopped
+    depends_on:
+      - fl-server
+
+  # MongoDB for model metadata storage
+  mongodb:
+    image: mongo:6
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    restart: unless-stopped
+
+volumes:
+  mongodb_data:
+

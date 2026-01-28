@@ -1,0 +1,16 @@
+<parameter name="content"><!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="description" content="Federated Learning Client - Train models locally with differential privacy" />
+    <title>FL Client - Federated Learning</title>
+    <link rel="stylesheet" href="%PUBLIC_URL%/../css/styles.css" />
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root"></div>
+  </body>
+</html>
+</parameter>

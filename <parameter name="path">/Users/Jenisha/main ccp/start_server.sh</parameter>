@@ -1,0 +1,7 @@
+<parameter name="content">#!/bin/bash
+cd fl-server
+python3 main.py &
+sleep 3
+echo "Server started! Testing..."
+curl http://localhost:8000/health
+</parameter>

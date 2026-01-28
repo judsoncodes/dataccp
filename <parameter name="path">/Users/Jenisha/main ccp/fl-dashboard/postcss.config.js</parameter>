@@ -1,0 +1,7 @@
+<parameter name="content">module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+}
+</parameter>

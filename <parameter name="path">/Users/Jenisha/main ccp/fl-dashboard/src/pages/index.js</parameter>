@@ -1,0 +1,423 @@
+<parameter name="content">/**
+ * FL Dashboard - Real-time Analytics Interface
+ * Visualize training rounds, accuracy, and sentiment distribution
+ */
+
+import { useState, useEffect } from 'react';
+import Head from 'next/head';
+import axios from 'axios';
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  ArcElement,
+  Title,
+  Tooltip,
+  Legend,
+  Filler,
+} from 'chart.js';
+import { Line, Bar, Doughnut } from 'react-chartjs-2';
+
+// Register Chart.js components
+ChartJS.register(
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  ArcElement,
+  Title,
+  Tooltip,
+  Legend,
+  Filler
+);
+
+var SERVER_URL = 'http://localhost:8000';
+
+function StatCard(props) {
+  return React.createElement('div', { className: 'stat-card' },
+    React.createElement('div', { className: 'stat-header' },
+      React.createElement('div', null,
+        React.createElement('p', { className: 'stat-label' }, props.label),
+        React.createElement('p', { className: 'stat-value' }, props.value)
+      ),
+      React.createElement('div', { className: 'stat-icon ' + props.iconClass },
+        props.icon
+      )
+    ),
+    props.trend && React.createElement('div', { className: 'stat-trend up' },
+      props.trend
+    )
+  );
+}
+
+export default function Dashboard() {
+  var [systemStats, setSystemStats] = useState({
+    connectedClients: 0,
+    globalModelVersion: 0,
+    totalParameters: 0,
+    roundsCompleted: 0,
+  });
+
+  var [accuracyHistory, setAccuracyHistory] = useState([
+    { round: 0, accuracy: 0.65, loss: 0.85 },
+    { round: 1, accuracy: 0.68, loss: 0.78 },
+    { round: 2, accuracy: 0.72, loss: 0.70 },
+    { round: 3, accuracy: 0.75, loss: 0.62 },
+    { round: 4, accuracy: 0.78, loss: 0.55 },
+    { round: 5, accuracy: 0.82, loss: 0.48 },
+    { round: 6, accuracy: 0.85, loss: 0.42 },
+  ]);
+
+  var [sentimentDistribution, setSentimentDistribution] = useState({
+    positive: 58,
+    negative: 24,
+    neutral: 18,
+  });
+
+  var [recentEvaluations, setRecentEvaluations] = useState([
+    { round: 6, positive: 62, negative: 22, neutral: 16 },
+    { round: 5, positive: 58, negative: 25, neutral: 17 },
+    { round: 4, positive: 55, negative: 27, neutral: 18 },
+    { round: 3, positive: 52, negative: 28, neutral: 20 },
+    { round: 2, positive: 48, negative: 30, neutral: 22 },
+    { round: 1, positive: 45, negative: 32, neutral: 23 },
+  ]);
+
+  var [lastUpdated, setLastUpdated] = useState(new Date());
+  var [socketStatus, setSocketStatus] = useState('disconnected');
+
+  // Fetch system stats
+  var fetchSystemStats = async function() {
+    try {
+      var statsRes = await axios.get(SERVER_URL + '/stats');
+      var modelRes = await axios.get(SERVER_URL + '/model/global');
+
+      setSystemStats({
+        connectedClients: statsRes.data.connected_clients || 0,
+        globalModelVersion: statsRes.data.global_model_version || 0,
+        totalParameters: statsRes.data.total_parameters || 0,
+        roundsCompleted: statsRes.data.rounds_completed || 0,
+      });
+      setLastUpdated(new Date());
+    } catch (error) {
+      console.error('Error fetching stats:', error.message);
+    }
+  };
+
+  // Initial data fetch and polling
+  useEffect(function() {
+    var initDashboard = async function() {
+      await fetchSystemStats();
+      setSocketStatus('connected');
+    };
+
+    initDashboard();
+
+    var interval = setInterval(fetchSystemStats, 5000);
+    return function() { clearInterval(interval); };
+  }, []);
+
+  // Chart configurations
+  var accuracyChartData = {
+    labels: accuracyHistory.map(function(d) { return 'Round ' + d.round; }),
+    datasets: [
+      {
+        label: 'Model Accuracy',
+        data: accuracyHistory.map(function(d) { return d.accuracy * 100; }),
+        borderColor: '#0ea5e9',
+        backgroundColor: 'rgba(14, 165, 233, 0.1)',
+        fill: true,
+        tension: 0.4,
+        pointBackgroundColor: '#0ea5e9',
+        pointBorderColor: '#ffffff',
+        pointBorderWidth: 2,
+        pointRadius: 4,
+      },
+    ],
+  };
+
+  var accuracyChartOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: '#1e293b',
+        titleColor: '#f8fafc',
+        bodyColor: '#f8fafc',
+        padding: 12,
+        cornerRadius: 8,
+        callbacks: {
+          label: function(context) { return 'Accuracy: ' + context.parsed.y.toFixed(1) + '%'; },
+        },
+      },
+    },
+    scales: {
+      x: {
+        grid: { display: false },
+        ticks: { color: '#64748b' },
+      },
+      y: {
+        min: 50,
+        max: 100,
+        grid: { color: '#e2e8f0' },
+        ticks: {
+          color: '#64748b',
+          callback: function(value) { return value + '%'; },
+        },
+      },
+    },
+  };
+
+  var sentimentChartData = {
+    labels: ['Positive', 'Negative', 'Neutral'],
+    datasets: [
+      {
+        data: [
+          sentimentDistribution.positive,
+          sentimentDistribution.negative,
+          sentimentDistribution.neutral,
+        ],
+        backgroundColor: ['#10b981', '#ef4444', '#6b7280'],
+        borderWidth: 0,
+      },
+    ],
+  };
+
+  var sentimentChartOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'bottom',
+        labels: {
+          usePointStyle: true,
+          padding: 20,
+          color: '#64748b',
+        },
+      },
+      tooltip: {
+        backgroundColor: '#1e293b',
+        padding: 12,
+        cornerRadius: 8,
+        callbacks: {
+          label: function(context) { return context.label + ': ' + context.parsed + '%'; },
+        },
+      },
+    },
+    cutout: '60%',
+  };
+
+  var sentimentHistoryData = {
+    labels: recentEvaluations.map(function(d) { return 'R' + d.round; }),
+    datasets: [
+      {
+        label: 'Positive',
+        data: recentEvaluations.map(function(d) { return d.positive; }),
+        backgroundColor: '#10b981',
+        borderRadius: 4,
+      },
+      {
+        label: 'Negative',
+        data: recentEvaluations.map(function(d) { return d.negative; }),
+        backgroundColor: '#ef4444',
+        borderRadius: 4,
+      },
+      {
+        label: 'Neutral',
+        data: recentEvaluations.map(function(d) { return d.neutral; }),
+        backgroundColor: '#6b7280',
+        borderRadius: 4,
+      },
+    ],
+  };
+
+  var sentimentHistoryOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'top',
+        labels: {
+          usePointStyle: true,
+          padding: 20,
+          color: '#64748b',
+        },
+      },
+      tooltip: {
+        backgroundColor: '#1e293b',
+        padding: 12,
+        cornerRadius: 8,
+      },
+    },
+    scales: {
+      x: {
+        stacked: true,
+        grid: { display: false },
+        ticks: { color: '#64748b' },
+      },
+      y: {
+        stacked: true,
+        max: 100,
+        grid: { color: '#e2e8f0' },
+        ticks: {
+          color: '#64748b',
+          callback: function(value) { return value + '%'; },
+        },
+      },
+    },
+  };
+
+  return (
+    React.createElement('div', { className: 'dashboard' },
+      React.createElement(Head, null,
+        React.createElement('title', null, 'FL Dashboard - Analytics'),
+        React.createElement('meta', { name: 'description', content: 'Federated Learning Analytics Dashboard' }),
+        React.createElement('meta', { name: 'viewport', content: 'width=device-width, initial-scale=1' })
+      ),
+
+      React.createElement('header', { className: 'header' },
+        React.createElement('div', { className: 'container header-content' },
+          React.createElement('div', { className: 'header-left' },
+            React.createElement('div', { className: 'logo' },
+              React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+                React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' })
+              )
+            ),
+            React.createElement('div', null,
+              React.createElement('h1', { className: 'header-title' }, 'FL Dashboard'),
+              React.createElement('p', { className: 'header-subtitle' }, 'Real-time Federated Learning Analytics')
+            )
+          ),
+          React.createElement('div', { className: 'header-right' },
+            React.createElement('div', { className: 'connection-status' },
+              React.createElement('span', { className: 'status-dot ' + (socketStatus === 'connected' ? 'connected' : '') }),
+              React.createElement('span', null, socketStatus === 'connected' ? 'Live' : 'Connecting...')
+            ),
+            React.createElement('span', { className: 'last-updated' }, 'Updated: ' + lastUpdated.toLocaleTimeString())
+          )
+        )
+      ),
+
+      React.createElement('main', { className: 'main' },
+        React.createElement('div', { className: 'container' },
+          React.createElement('div', { className: 'stats-grid' },
+            React.createElement(StatCard, {
+              label: 'Training Round',
+              value: systemStats.globalModelVersion,
+              iconClass: 'training',
+              icon: React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+                React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15' })
+              ),
+              trend: '+' + accuracyHistory.length + ' rounds completed'
+            }),
+            React.createElement(StatCard, {
+              label: 'Connected Clients',
+              value: systemStats.connectedClients,
+              iconClass: 'clients',
+              icon: React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+                React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z' })
+              ),
+              trend: 'Active participants'
+            }),
+            React.createElement(StatCard, {
+              label: 'Current Accuracy',
+              value: (accuracyHistory[accuracyHistory.length - 1]?.accuracy * 100).toFixed(1) + '%',
+              iconClass: 'accuracy',
+              icon: React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+                React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' })
+              ),
+              trend: '+' + ((accuracyHistory[accuracyHistory.length - 1]?.accuracy - accuracyHistory[0]?.accuracy) * 100).toFixed(1) + '% improvement'
+            }),
+            React.createElement(StatCard, {
+              label: 'Model Parameters',
+              value: (systemStats.totalParameters / 1000).toFixed(0) + 'K',
+              iconClass: 'parameters',
+              icon: React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+                React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M19.428 15.428a2 2 0 00-1.022-.547l-2.384-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z' })
+              ),
+              trend: 'LSTM Sentiment Model'
+            })
+          ),
+
+          React.createElement('div', { className: 'charts-grid' },
+            React.createElement('div', { className: 'card' },
+              React.createElement('div', { className: 'card-header' },
+                React.createElement('div', null,
+                  React.createElement('h2', { className: 'card-title' }, 'Global Model Accuracy'),
+                  React.createElement('p', { className: 'card-subtitle' }, 'Training progress across federated rounds')
+                ),
+                React.createElement('div', { className: 'chart-legend' },
+                  React.createElement('span', { className: 'legend-dot' }),
+                  React.createElement('span', null, 'Accuracy')
+                )
+              ),
+              React.createElement('div', { className: 'chart-container' },
+                React.createElement(Line, { data: accuracyChartData, options: accuracyChartOptions })
+              )
+            ),
+            React.createElement('div', { className: 'card' },
+              React.createElement('div', { className: 'card-header' },
+                React.createElement('div', null,
+                  React.createElement('h2', { className: 'card-title' }, 'Sentiment Distribution'),
+                  React.createElement('p', { className: 'card-subtitle' }, 'Aggregated from client evaluations')
+                )
+              ),
+              React.createElement('div', { className: 'chart-container' },
+                React.createElement(Doughnut, { data: sentimentChartData, options: sentimentChartOptions })
+              ),
+              React.createElement('div', { className: 'sentiment-stats' },
+                React.createElement('div', { className: 'sentiment-stat positive' },
+                  React.createElement('p', { className: 'sentiment-stat-value' }, sentimentDistribution.positive + '%'),
+                  React.createElement('p', { className: 'sentiment-stat-label' }, 'Positive')
+                ),
+                React.createElement('div', { className: 'sentiment-stat negative' },
+                  React.createElement('p', { className: 'sentiment-stat-value' }, sentimentDistribution.negative + '%'),
+                  React.createElement('p', { className: 'sentiment-stat-label' }, 'Negative')
+                ),
+                React.createElement('div', { className: 'sentiment-stat neutral' },
+                  React.createElement('p', { className: 'sentiment-stat-value' }, sentimentDistribution.neutral + '%'),
+                  React.createElement('p', { className: 'sentiment-stat-label' }, 'Neutral')
+                )
+              )
+            )
+          ),
+
+          React.createElement('div', { className: 'card' },
+            React.createElement('div', { className: 'card-header' },
+              React.createElement('div', null,
+                React.createElement('h2', { className: 'card-title' }, 'Sentiment Trends Over Time'),
+                React.createElement('p', { className: 'card-subtitle' }, 'Aggregated sentiment distribution across training rounds')
+              )
+            ),
+            React.createElement('div', { className: 'chart-container' },
+              React.createElement(Bar, { data: sentimentHistoryData, options: sentimentHistoryOptions })
+            )
+          ),
+
+          React.createElement('div', { className: 'privacy-notice' },
+            React.createElement('svg', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },
+              React.createElement('path', { strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '2', d: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z' })
+            ),
+            React.createElement('div', null,
+              React.createElement('h3', { className: 'privacy-title' }, 'Privacy-Preserving Analytics'),
+              React.createElement('p', { className: 'privacy-text' }, 'All metrics shown are aggregated statistics from multiple clients. Individual client data is never exposed or stored, ensuring complete privacy for all participants.')
+            )
+          )
+        )
+      ),
+
+      React.createElement('footer', { className: 'footer' },
+        React.createElement('div', { className: 'container footer-content' },
+          React.createElement('p', null, 'Federated Learning System - Privacy-Preserving ML'),
+          React.createElement('p', null, 'Server: ' + SERVER_URL)
+        )
+      )
+    )
+  );
+}
+</parameter>

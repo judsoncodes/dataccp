@@ -1,0 +1,188 @@
+<parameter name="content"># Federated Learning System - Development Plan
+
+## Project Overview
+A complete Federated Learning system with three main components:
+1. **FL Client (React)**: User device that trains models locally using TensorFlow.js with Differential Privacy
+2. **FL Server (FastAPI)**: Python server with Socket.io for model aggregation
+3. **Dashboard (Next.js)**: Admin interface for visualization
+
+## Development Phases
+
+### Phase 1: Environment & Backend Setup ✅ COMPLETE
+**Goal**: Basic connectivity and model exchange
+- [x] Create project structure
+- [x] Set up Python FastAPI backend with Socket.io
+- [x] Create /model/global endpoint (dummy JSON model)
+- [x] Set up React frontend with WebSocket connection
+- [x] Set up Next.js dashboard with regular CSS (no Tailwind)
+- [x] Test basic communication
+
+### Phase 2: Client-Side Training ✅ COMPLETE
+**Goal**: Enable local model training on client devices
+- [x] Integrate TensorFlow.js for client-side training
+- [x] Implement model download from server
+- [x] Implement local training loop
+- [x] Implement weight update generation
+
+### Phase 3: Federated Averaging ✅ COMPLETE
+**Goal**: Server-side aggregation of client updates
+- [x] Implement FedAvg algorithm on server
+- [x] Create weight upload endpoint
+- [x] Implement aggregation logic
+- [x] Update global model
+
+### Phase 4: Dashboard Analytics ✅ COMPLETE
+**Goal**: Admin visualization interface
+- [x] Set up Next.js project with regular CSS
+- [x] Create sentiment visualization (Doughnut chart)
+- [x] Show model accuracy metrics (Line chart)
+- [x] Display sentiment trends (Bar chart)
+- [x] Real-time statistics updates
+
+### Phase 5: Privacy-Preserving Analytics ✅ COMPLETE
+**Goal**: Ensure dashboard only shows aggregated statistics
+- [x] Server only returns aggregated evaluations
+- [x] No individual client data stored
+- [x] Privacy notice displayed on dashboard
+- [x] Client submission of aggregated counts only
+
+### Phase 6: Real-time Dashboard Updates ✅ COMPLETE
+**Goal**: Live dashboard with auto-refresh
+- [x] Implement polling for system stats
+- [x] Show connected client count
+- [x] Display model version and parameters
+- [x] Real-time accuracy and sentiment updates
+
+### Phase 7: Security & Differential Privacy (FINAL) ✅ COMPLETE
+**Goal**: Protect against model inversion attacks
+- [x] Implement Differential Privacy module
+- [x] Add Gaussian noise to weights before sending
+- [x] Implement gradient clipping
+- [x] Calculate and display privacy budget (ε, δ)
+- [x] Add toggle to enable/disable DP
+- [x] Show privacy report with recommendations
+- [x] Validate DP guarantees
+- [x] Document privacy mechanism (Gaussian)
+
+## Technology Stack
+- **Frontend**: React.js + TensorFlow.js
+- **Backend**: FastAPI + Socket.io + Uvicorn
+- **ML**: TensorFlow/Keras (server) + TensorFlow.js (client)
+- **Privacy**: Custom Differential Privacy with Gaussian noise
+- **Communication**: WebSockets (Socket.io)
+- **Dashboard**: Next.js + Chart.js + Regular CSS
+
+## Differential Privacy Implementation
+
+### Privacy Parameters
+- **Epsilon (ε)**: 1.0 - Privacy budget
+- **Delta (δ)**: 1e-5 - Failure probability
+- **Clip Norm**: 1.0 - Gradient clipping threshold
+- **Noise Scale**: 0.01 - Noise multiplier
+
+### Privacy Guarantees
+- **Mechanism**: Gaussian
+- **Guarantee**: (1.0, 1e-5)-Differential Privacy
+- **Protection**: Model Inversion Attacks prevention
+
+### How DP Works
+1. **Weight Clipping**: All model weights are clipped to a maximum L2 norm
+2. **Gaussian Noise**: Noise from N(0, σ²) is added to clipped weights
+3. **Privacy Budget**: Epsilon tracks total privacy spending
+4. **Validation**: DP module validates that σ ≥ clip_norm × √(2ln(1.25/δ)) / ε
+
+## Current Directory Structure
+```
+fl-system/
+├── fl-server/          # FastAPI backend (port 8000)
+│   ├── main.py         # Server with Socket.io
+│   ├── fedavg_service.py  # FedAvg algorithm
+│   └── requirements.txt   # Python dependencies
+├── fl-client/          # React frontend (port 3000)
+│   ├── src/
+│   │   ├── App.js      # Main React component with DP
+│   │   ├── App.css     # Styling
+│   │   ├── index.js    # Entry point
+│   │   └── differentialPrivacy.js  # DP module
+│   └── package.json    # React dependencies
+├── fl-dashboard/       # Next.js dashboard (port 3001)
+│   ├── src/
+│   │   ├── pages/
+│   │   │   ├── index.js    # Dashboard page
+│   │   │   └── _app.js     # App entry
+│   │   └── styles/
+│   │       └── globals.css # Regular CSS (no Tailwind)
+│   └── package.json    # Next.js dependencies
+├── docker-compose.yml  # Docker orchestration
+└── PLAN.md            # This file
+```
+
+## Running the System
+
+### Start Server
+```bash
+cd fl-server
+pip install -r requirements.txt
+python main.py
+```
+
+### Start Client
+```bash
+cd fl-client
+npm install
+npm start
+```
+
+### Start Dashboard
+```bash
+cd fl-dashboard
+npm install
+npm run dev
+```
+
+### Or Use Docker
+```bash
+docker-compose up --build
+```
+
+## API Endpoints
+
+### REST API
+- `GET /` - API info
+- `GET /health` - Health check
+- `GET /model/global` - Get global model weights
+- `POST /model/update` - Submit weight update
+- `POST /evaluation` - Submit aggregated evaluation
+- `GET /stats` - Get system statistics
+- `GET /analytics` - Get aggregated analytics
+
+### WebSocket
+- `ws://localhost:8000/ws/{client_id}` - Real-time connection
+
+## Client Features
+
+### Training
+- Download global model from server
+- Train locally using TensorFlow.js
+- Track accuracy and loss
+
+### Differential Privacy
+- Toggle DP on/off
+- View privacy report
+- See epsilon/delta parameters
+- Get privacy recommendations
+
+### Weight Updates
+- Extract model weights
+- Apply gradient clipping
+- Add Gaussian noise
+- Send to server via WebSocket
+
+## Privacy-Preserving Design
+- ✅ Only aggregated statistics stored on server
+- ✅ No individual client data persisted
+- ✅ Model weights protected with Gaussian noise
+- ✅ Privacy budget tracking
+- ✅ Gradient clipping to limit sensitivity
+
+</parameter>

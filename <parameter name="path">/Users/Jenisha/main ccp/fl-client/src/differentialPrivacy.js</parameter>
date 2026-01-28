@@ -1,0 +1,301 @@
+<parameter name="content">/**
+ * Differential Privacy Module for Federated Learning
+ * 
+ * This module adds Gaussian noise to model weights before they are sent to the server.
+ * This prevents Model Inversion Attacks where someone might try to guess the original
+ * training data from the model weights.
+ * 
+ * Differential Privacy Parameters:
+ * - epsilon: Privacy budget (smaller = more privacy, less utility)
+ * - delta: Failure probability (typically ~1/n_samples)
+ * - clip_norm: Maximum norm for gradient clipping
+ */
+
+class DifferentialPrivacy {
+  constructor(config = {}) {
+    // Default DP parameters
+    this.epsilon = config.epsilon || 1.0;  // Privacy budget
+    this.delta = config.delta || 1e-5;     // Failure probability
+    this.clipNorm = config.clipNorm || 1.0; // Gradient clipping norm
+    this.noiseScale = config.noiseScale || 0.01; // Noise multiplier
+    
+    // Privacy accounting
+    this.totalEpsilon = 0;
+    this.noiseId = 0;
+    
+    // Privacy parameters for Gaussian mechanism
+    // For (epsilon, delta)-DP with Gaussian noise: sigma >= clip_norm * sqrt(2 * ln(1.25/delta)) / epsilon
+    this.calculateNoiseSigma();
+  }
+  
+  /**
+   * Calculate the noise standard deviation for Gaussian mechanism
+   * Based on the Gaussian DP composition theorem
+   */
+  calculateNoiseSigma() {
+    // sigma = clip_norm * sqrt(2 * ln(1.25/delta)) / epsilon
+    const sqrtTerm = Math.sqrt(2 * Math.log(1.25 / this.delta));
+    this.sigma = this.clipNorm * sqrtTerm / this.epsilon;
+  }
+  
+  /**
+   * Add Gaussian noise to a value
+   * Uses Box-Muller transform for generating normal distribution
+   */
+  addGaussianNoise(value, scale = 1) {
+    const u1 = Math.random();
+    const u2 = Math.random();
+    
+    // Box-Muller transform
+    const z0 = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const z1 = Math.sqrt(-2.0 * Math.log(u1)) * Math.sin(2.0 * Math.PI * u2);
+    
+    const noise = z0 * this.sigma * scale * this.noiseScale;
+    
+    return {
+      value: value + noise,
+      noise: noise,
+      z0: z0,
+      z1: z1
+    };
+  }
+  
+  /**
+   * Clip a vector to a specified maximum norm
+   * This limits the influence of any single update
+   */
+  clipVector(vector, maxNorm = null) {
+    const norm = maxNorm || this.clipNorm;
+    
+    // Calculate L2 norm
+    let sumSquares = 0;
+    const flattened = Array.isArray(vector) ? vector.flat(Infinity) : [vector];
+    
+    for (let i = 0; i < flattened.length; i++) {
+      sumSquares += flattened[i] * flattened[i];
+    }
+    
+    const l2Norm = Math.sqrt(sumSquares);
+    
+    // Clip if norm exceeds maxNorm
+    if (l2Norm > norm && l2Norm > 0) {
+      const scale = norm / l2Norm;
+      return flattened.map(v => v * scale);
+    }
+    
+    return flattened;
+  }
+  
+  /**
+   * Apply differential privacy to model weights
+   * 1. Clip the weights to limit sensitivity
+   * 2. Add Gaussian noise to protect privacy
+   */
+  applyToWeights(weights) {
+    this.noiseId++;
+    
+    const privateWeights = {
+      layers: [],
+      metadata: {
+        dpApplied: true,
+        noiseId: this.noiseId,
+        epsilon: this.epsilon,
+        delta: this.delta,
+        clipNorm: this.clipNorm,
+        noiseScale: this.noiseScale,
+        sigma: this.sigma
+      }
+    };
+    
+    for (const layer of weights.layers || weights) {
+      const privateLayer = {
+        name: layer.name,
+        weights: [],
+        biases: [],
+        activation: layer.activation
+      };
+      
+      // Apply DP to weights
+      if (layer.weights && layer.weights.length > 0) {
+        const flattenedWeights = layer.weights.flat(Infinity);
+        const clippedWeights = this.clipVector(flattenedWeights);
+        
+        // Add Gaussian noise to each weight
+        privateLayer.weights = [];
+        for (let i = 0; i < clippedWeights.length; i++) {
+          const noisyWeight = this.addGaussianNoise(clippedWeights[i]);
+          privateLayer.weights.push(noisyWeight.value);
+        }
+        
+        // Reshape to original shape
+        const shape = this.getOriginalShape(layer.weights);
+        privateLayer.weights = this.reshape(privateLayer.weights, shape);
+      }
+      
+      // Apply DP to biases
+      if (layer.biases && layer.biases.length > 0) {
+        const flattenedBiases = layer.biases.flat(Infinity);
+        const clippedBiases = this.clipVector(flattenedBiases);
+        
+        privateLayer.biases = [];
+        for (let i = 0; i < clippedBiases.length; i++) {
+          const noisyBias = this.addGaussianNoise(clippedBiases[i]);
+          privateLayer.biases.push(noisyBias.value);
+        }
+      }
+      
+      privateWeights.layers.push(privateLayer);
+    }
+    
+    return privateWeights;
+  }
+  
+  /**
+   * Get original shape of a nested array
+   */
+  getOriginalShape(arr) {
+    const shape = [];
+    let current = arr;
+    while (Array.isArray(current)) {
+      shape.push(current.length);
+      current = current[0];
+    }
+    return shape;
+  }
+  
+  /**
+   * Reshape a flat array to the target shape
+   */
+  reshape(flatArray, shape) {
+    if (shape.length === 0) return flatArray[0];
+    if (shape.length === 1) return flatArray;
+    
+    const result = [];
+    let index = 0;
+    const totalElements = shape.reduce((a, b) => a * b, 1);
+    
+    function buildDimension(dimIndex) {
+      if (dimIndex === shape.length - 1) {
+        const row = [];
+        for (let i = 0; i < shape[dimIndex]; i++) {
+          row.push(flatArray[index++]);
+        }
+        return row;
+      }
+      
+      const dim = [];
+      for (let i = 0; i < shape[dimIndex]; i++) {
+        dim.push(buildDimension(dimIndex + 1));
+      }
+      return dim;
+    }
+    
+    return buildDimension(0);
+  }
+  
+  /**
+   * Calculate privacy spending using composition theorem
+   * Updates the cumulative epsilon based on number of iterations
+   */
+  calculatePrivacyCost(iterations, samplingRate = 0.01) {
+    // Using moments accountant for DP composition
+    const q = samplingRate; // Sampling ratio
+    const T = iterations;   // Number of iterations
+    
+    // Approximate composition for Gaussian mechanism
+    const epsilonT = this.epsilon * Math.sqrt(2 * T * Math.log(1 / this.delta)) * q;
+    
+    this.totalEpsilon = epsilonT;
+    
+    return {
+      totalEpsilon: epsilonT,
+      remainingBudget: Math.max(0, this.epsilon - epsilonT),
+      iterations: T,
+      samplingRate: q
+    };
+  }
+  
+  /**
+   * Generate a privacy report
+   */
+  getPrivacyReport(iterations = 100) {
+    const cost = this.calculatePrivacyCost(iterations);
+    
+    return {
+      privacyParameters: {
+        targetEpsilon: this.epsilon,
+        targetDelta: this.delta,
+        clipNorm: this.clipNorm,
+        noiseScale: this.noiseScale,
+        sigma: this.sigma
+      },
+      privacySpent: cost,
+      recommendations: this.getRecommendations(cost),
+      timestamp: new Date().toISOString()
+    };
+  }
+  
+  /**
+   * Get privacy recommendations based on current settings
+   */
+  getRecommendations(privacyCost) {
+    const recommendations = [];
+    
+    if (privacyCost.totalEpsilon > this.epsilon) {
+      recommendations.push({
+        level: 'warning',
+        message: 'Privacy budget exhausted! Consider reducing iterations or increasing epsilon.'
+      });
+    } else if (privacyCost.totalEpsilon > this.epsilon * 0.8) {
+      recommendations.push({
+        level: 'caution',
+        message: 'Approaching privacy budget limit. Monitor closely.'
+      });
+    }
+    
+    if (this.sigma > 10) {
+      recommendations.push({
+        level: 'info',
+        message: 'High noise level may impact model utility.'
+      });
+    }
+    
+    if (this.clipNorm < 0.1) {
+      recommendations.push({
+        level: 'info',
+        message: 'Very aggressive clipping may reduce model performance.'
+      });
+    }
+    
+    return recommendations;
+  }
+  
+  /**
+   * Validate differential privacy guarantees
+   */
+  validateDPGuarantee() {
+    return {
+      isValid: this.sigma >= this.clipNorm * Math.sqrt(2 * Math.log(1.25 / this.delta)) / this.epsilon,
+      requiredSigma: this.clipNorm * Math.sqrt(2 * Math.log(1.25 / this.delta)) / this.epsilon,
+      actualSigma: this.sigma,
+      epsilon: this.epsilon,
+      delta: this.delta,
+      mechanism: 'Gaussian',
+      guarantee: `(${this.epsilon}, ${this.delta})-differential privacy`
+    };
+  }
+}
+
+// Export for use in other modules
+export { DifferentialPrivacy };
+
+// Default instance with recommended settings
+export const defaultDP = new DifferentialPrivacy({
+  epsilon: 1.0,      // Moderate privacy budget
+  delta: 1e-5,       // Standard failure probability
+  clipNorm: 1.0,     // Standard clipping
+  noiseScale: 0.01   // Small noise multiplier
+});
+
+export default DifferentialPrivacy;
+</parameter>

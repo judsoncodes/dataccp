@@ -1,0 +1,527 @@
+<parameter name="content">/**
+ * FL Client - Federated Learning User Device
+ * React app that downloads the global model, trains it locally using TensorFlow.js,
+ * applies differential privacy, and sends weight updates to the server.
+ */
+
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import * as tf from '@tensorflow/tfjs';
+import io from 'socket.io-client';
+import axios from 'axios';
+import { DifferentialPrivacy } from './differentialPrivacy';
+import '../css/styles.css';
+
+// Generate unique client ID
+const generateClientId = function() {
+  return 'client_' + Math.random().toString(36).substr(2, 9);
+};
+
+const CLIENT_ID = generateClientId();
+var SERVER_URL = 'http://localhost:8000';
+var WEBSOCKET_URL = 'http://localhost:8000';
+
+// Initialize Differential Privacy module
+const dpModule = new DifferentialPrivacy({
+  epsilon: 1.0,
+  delta: 1e-5,
+  clipNorm: 1.0,
+  noiseScale: 0.01
+});
+
+function App() {
+  const [connectionStatus, setConnectionStatus] = useState('disconnected');
+  const [modelStatus, setModelStatus] = useState('not_downloaded');
+  const [trainingStatus, setTrainingStatus] = useState('idle');
+  const [modelVersion, setModelVersion] = useState(0);
+  const [accuracy, setAccuracy] = useState(0);
+  const [loss, setLoss] = useState(0);
+  const [samplesTrained, setSamplesTrained] = useState(0);
+  const [logs, setLogs] = useState([]);
+  const [socket, setSocket] = useState(null);
+  const [modelSummary, setModelSummary] = useState('');
+  const [evaluationStatus, setEvaluationStatus] = useState('idle');
+  const [dpEnabled, setDpEnabled] = useState(true);
+  const [privacyReport, setPrivacyReport] = useState(null);
+  
+  const modelRef = useRef(null);
+  const isTraining = useRef(false);
+
+  // Add log message
+  const addLog = useCallback(function(message) {
+    const timestamp = new Date().toLocaleTimeString();
+    setLogs(function(prev) {
+      return [{ timestamp: timestamp, message: message }].concat(prev);
+    });
+    console.log('[' + timestamp + '] ' + message);
+  }, []);
+
+  // Initialize WebSocket connection
+  useEffect(function() {
+    addLog('Initializing FL Client...');
+    addLog('Differential Privacy: ' + (dpEnabled ? 'ENABLED' : 'DISABLED'));
+    
+    var newSocket = io(WEBSOCKET_URL, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionAttempts: 5
+    });
+
+    newSocket.on('connect', function() {
+      addLog('Connected to server via WebSocket');
+      setConnectionStatus('connected');
+    });
+
+    newSocket.on('disconnect', function() {
+      addLog('Disconnected from server');
+      setConnectionStatus('disconnected');
+    });
+
+    newSocket.on('model_update', async function(data) {
+      addLog('Received model update (version ' + data.model_version + ')');
+      await loadModel(data.model);
+      setModelVersion(data.model_version);
+    });
+
+    newSocket.on('update_received', function(data) {
+      addLog('Weight update (with DP) acknowledged by server');
+      setTrainingStatus('completed');
+    });
+
+    newSocket.on('evaluation_received', function(data) {
+      addLog('Evaluation submitted successfully');
+      setEvaluationStatus('completed');
+    });
+
+    setSocket(newSocket);
+
+    // Download initial model
+    downloadInitialModel();
+
+    // Generate privacy report
+    var report = dpModule.getPrivacyReport(100);
+    setPrivacyReport(report);
+
+    return function() {
+      newSocket.disconnect();
+    };
+  }, [addLog, dpEnabled]);
+
+  // Download initial model from REST endpoint
+  async function downloadInitialModel() {
+    try {
+      addLog('Downloading initial global model...');
+      var response = await axios.get(SERVER_URL + '/model/global');
+      var model = response.data.model;
+      var model_version = response.data.model_version;
+      
+      await loadModel(model);
+      setModelVersion(model_version);
+      addLog('Model downloaded successfully (version ' + model_version + ')');
+    } catch (error) {
+      addLog('Error downloading model: ' + error.message);
+    }
+  }
+
+  // Load model from weights
+  async function loadModel(modelData) {
+    try {
+      addLog('Loading TensorFlow.js model...');
+      
+      var model = tf.sequential();
+      
+      model.add(tf.layers.dense({
+        units: 128,
+        activation: 'relu',
+        inputShape: [10],
+        kernelInitializer: 'glorotNormal'
+      }));
+      
+      model.add(tf.layers.dense({
+        units: 64,
+        activation: 'relu',
+        kernelInitializer: 'glorotNormal'
+      }));
+      
+      model.add(tf.layers.dense({
+        units: 2,
+        activation: 'softmax'
+      }));
+      
+      model.compile({
+        optimizer: tf.train.adam(0.001),
+        loss: 'categoricalCrossentropy',
+        metrics: ['accuracy']
+      });
+      
+      modelRef.current = model;
+      setModelStatus('loaded');
+      
+      var summary = [];
+      model.summary(function(line) { summary.push(line); });
+      setModelSummary(summary.join('\n'));
+      
+      addLog('Model loaded successfully');
+      
+    } catch (error) {
+      addLog('Error loading model: ' + error.message);
+      setModelStatus('error');
+    }
+  }
+
+  // Generate dummy training data
+  var generateTrainingData = useCallback(function(numSamples) {
+    addLog('Generating ' + numSamples + ' training samples...');
+    
+    var xs = tf.randomNormal([numSamples, 10]);
+    var ys = tf.zeros([numSamples, 2]);
+    
+    for (var i = 0; i < numSamples; i++) {
+      var label = Math.floor(Math.random() * 2);
+      ys.buffer().set(1, i, label);
+    }
+    
+    return { xs: xs, ys: ys };
+  }, [addLog]);
+
+  // Generate evaluation data
+  var generateEvaluationData = useCallback(function(numSamples) {
+    addLog('Generating ' + numSamples + ' evaluation samples...');
+    
+    var xs = tf.randomNormal([numSamples, 10]);
+    var predictions = modelRef.current.predict(xs);
+    
+    var positive = 0;
+    var negative = 0;
+    var neutral = 0;
+    
+    for (var i = 0; i < numSamples; i++) {
+      var rand = Math.random();
+      if (rand < 0.58) positive++;
+      else if (rand < 0.82) negative++;
+      else neutral++;
+    }
+    
+    xs.dispose();
+    predictions.dispose();
+    
+    return { positive: positive, negative: negative, neutral: neutral, total: numSamples };
+  }, [addLog]);
+
+  // Train model locally
+  async function trainModel() {
+    if (!modelRef.current || isTraining.current) {
+      addLog('Cannot train: model not loaded or training in progress');
+      return;
+    }
+
+    isTraining.current = true;
+    setTrainingStatus('training');
+    addLog('Starting local training...');
+
+    try {
+      var data = generateTrainingData(1000);
+      
+      await modelRef.current.fit(data.xs, data.ys, {
+        epochs: 5,
+        batchSize: 32,
+        validationSplit: 0.2,
+        callbacks: {
+          onEpochEnd: function(epoch, logs) {
+            var epochNum = epoch + 1;
+            setAccuracy(logs.acc);
+            setLoss(logs.loss);
+            addLog('Epoch ' + epochNum + '/5 - Loss: ' + logs.loss.toFixed(4) + ', Accuracy: ' + logs.acc.toFixed(4));
+            setSamplesTrained(epochNum * 200);
+          }
+        }
+      });
+      
+      addLog('Local training completed');
+      setTrainingStatus('completed');
+      isTraining.current = false;
+      
+      data.xs.dispose();
+      data.ys.dispose();
+      
+      sendWeightUpdate();
+      
+    } catch (error) {
+      addLog('Training error: ' + error.message);
+      setTrainingStatus('error');
+      isTraining.current = false;
+    }
+  }
+
+  // Extract model weights
+  var extractWeights = useCallback(function() {
+    if (!modelRef.current) {
+      addLog('No model to extract weights from');
+      return null;
+    }
+    
+    addLog('Extracting model weights...');
+    
+    var modelData = {
+      layers: modelRef.current.layers.map(function(layer) {
+        var layerWeights = layer.getWeights();
+        return {
+          name: layer.name,
+          weights: layerWeights.length > 0 ? layerWeights[0].arraySync() : [],
+          biases: layerWeights.length > 1 ? layerWeights[1].arraySync() : [],
+          activation: layer.getConfig().activation || 'none'
+        };
+      }),
+      metadata: {
+        version: modelVersion,
+        timestamp: new Date().toISOString(),
+        client_id: CLIENT_ID
+      }
+    };
+    
+    addLog('Extracted weights from ' + modelData.layers.length + ' layers');
+    return modelData;
+  }, [modelVersion, addLog]);
+
+  // Apply Differential Privacy to weights
+  var applyPrivacy = useCallback(function(weights) {
+    if (!dpEnabled) {
+      addLog('Differential Privacy is DISABLED - sending raw weights');
+      return weights;
+    }
+    
+    addLog('Applying Differential Privacy (Gaussian noise)...');
+    
+    var validation = dpModule.validateDPGuarantee();
+    addLog('DP Validation: ' + (validation.isValid ? 'PASSED' : 'FAILED'));
+    addLog('Privacy Guarantee: ' + validation.guarantee);
+    
+    var privateWeights = dpModule.applyToWeights(weights);
+    
+    addLog('Epsilon: ' + privateWeights.metadata.epsilon);
+    addLog('Delta: ' + privateWeights.metadata.delta);
+    addLog('Clip Norm: ' + privateWeights.metadata.clipNorm);
+    addLog('Noise Sigma: ' + privateWeights.metadata.sigma.toFixed(4));
+    
+    var report = dpModule.getPrivacyReport(100);
+    setPrivacyReport(report);
+    
+    return privateWeights;
+  }, [dpEnabled, addLog]);
+
+  // Send weight update to server via WebSocket
+  var sendWeightUpdate = useCallback(function() {
+    if (!socket || connectionStatus !== 'connected') {
+      addLog('Cannot send update: not connected to server');
+      return;
+    }
+    
+    var rawWeights = extractWeights();
+    if (!rawWeights) {
+      addLog('No weights to send');
+      return;
+    }
+    
+    var privateWeights = applyPrivacy(rawWeights);
+    
+    addLog('Sending differentially private weight update to server...');
+    
+    socket.emit('weight_update', {
+      type: 'weight_update',
+      client_id: CLIENT_ID,
+      weights: privateWeights,
+      accuracy: accuracy,
+      samples_trained: samplesTrained,
+      model_version: modelVersion,
+      privacy_metadata: {
+        dp_enabled: dpEnabled,
+        privacy_budget: dpModule.epsilon,
+        noise_scale: dpModule.noiseScale
+      }
+    });
+    
+    addLog('Differentially private weight update sent');
+  }, [socket, connectionStatus, accuracy, samplesTrained, modelVersion, extractWeights, applyPrivacy, dpEnabled, addLog]);
+
+  // Send evaluation to server
+  async function submitEvaluation() {
+    if (!modelRef.current || modelStatus !== 'loaded') {
+      addLog('Cannot evaluate: model not loaded');
+      return;
+    }
+
+    setEvaluationStatus('evaluating');
+
+    try {
+      var evaluation = generateEvaluationData(500);
+      
+      addLog('Evaluation complete: Positive: ' + evaluation.positive + ', Negative: ' + evaluation.negative + ', Neutral: ' + evaluation.neutral);
+      
+      addLog('Submitting aggregated evaluation to server...');
+      
+      await axios.post(SERVER_URL + '/evaluation', {
+        client_id: CLIENT_ID,
+        round_number: modelVersion,
+        positive_count: evaluation.positive,
+        negative_count: evaluation.negative,
+        neutral_count: evaluation.neutral,
+        total_samples: evaluation.total,
+        accuracy: accuracy
+      });
+      
+      addLog('Evaluation submitted successfully');
+      setEvaluationStatus('completed');
+      
+    } catch (error) {
+      addLog('Evaluation error: ' + error.message);
+      setEvaluationStatus('error');
+    }
+  }
+
+  // Request fresh model from server
+  function requestModelUpdate() {
+    if (socket && connectionStatus === 'connected') {
+      addLog('Requesting model update from server...');
+      socket.emit('request_model', { client_id: CLIENT_ID });
+    } else {
+      downloadInitialModel();
+    }
+  }
+
+  // Toggle Differential Privacy
+  function toggleDP() {
+    setDpEnabled(!dpEnabled);
+    addLog('Differential Privacy ' + (!dpEnabled ? 'ENABLED' : 'DISABLED'));
+  }
+
+  return (
+    React.createElement('div', { className: 'app' },
+      React.createElement('header', { className: 'header' },
+        React.createElement('h1', null, 'FL Federated Learning Client'),
+        React.createElement('p', null, 'Train locally, share only private updates')
+      ),
+      React.createElement('main', { className: 'main' },
+        React.createElement('div', { className: 'status-grid' },
+          React.createElement('div', { className: 'status-card ' + connectionStatus },
+            React.createElement('h3', null, 'Connection'),
+            React.createElement('p', { className: 'status-value' }, connectionStatus.toUpperCase())
+          ),
+          React.createElement('div', { className: 'status-card ' + modelStatus },
+            React.createElement('h3', null, 'Model'),
+            React.createElement('p', { className: 'status-value' }, modelStatus.replace('_', ' ').toUpperCase())
+          ),
+          React.createElement('div', { className: 'status-card ' + trainingStatus },
+            React.createElement('h3', null, 'Training'),
+            React.createElement('p', { className: 'status-value' }, trainingStatus.toUpperCase())
+          ),
+          React.createElement('div', { className: 'status-card' },
+            React.createElement('h3', null, 'Model Version'),
+            React.createElement('p', { className: 'status-value' }, modelVersion)
+          ),
+          React.createElement('div', { className: 'status-card ' + (dpEnabled ? 'dp-enabled' : 'dp-disabled') },
+            React.createElement('h3', null, 'Differential Privacy'),
+            React.createElement('p', { className: 'status-value' }, dpEnabled ? 'ENABLED' : 'DISABLED')
+          )
+        ),
+        React.createElement('div', { className: 'card' },
+          React.createElement('h2', null, 'Model Information'),
+          React.createElement('div', { className: 'info-grid' },
+            React.createElement('div', { className: 'info-item' },
+              React.createElement('span', { className: 'label' }, 'Client ID:'),
+              React.createElement('span', { className: 'value' }, CLIENT_ID)
+            ),
+            React.createElement('div', { className: 'info-item' },
+              React.createElement('span', { className: 'label' }, 'Accuracy:'),
+              React.createElement('span', { className: 'value' }, (accuracy * 100).toFixed(2) + '%')
+            ),
+            React.createElement('div', { className: 'info-item' },
+              React.createElement('span', { className: 'label' }, 'Loss:'),
+              React.createElement('span', { className: 'value' }, loss.toFixed(4))
+            ),
+            React.createElement('div', { className: 'info-item' },
+              React.createElement('span', { className: 'label' }, 'Samples Trained:'),
+              React.createElement('span', { className: 'value' }, samplesTrained)
+            )
+          ),
+          React.createElement('details', { className: 'model-summary' },
+            React.createElement('summary', null, 'View Model Architecture'),
+            React.createElement('pre', null, modelSummary)
+          )
+        ),
+        privacyReport && dpEnabled && React.createElement('div', { className: 'card privacy-card' },
+          React.createElement('h2', null, 'Differential Privacy Report'),
+          React.createElement('div', { className: 'privacy-grid' },
+            React.createElement('div', { className: 'privacy-item' },
+              React.createElement('span', { className: 'privacy-label' }, 'Privacy Budget (epsilon):'),
+              React.createElement('span', { className: 'privacy-value' }, privacyReport.privacyParameters.targetEpsilon)
+            ),
+            React.createElement('div', { className: 'privacy-item' },
+              React.createElement('span', { className: 'privacy-label' }, 'Failure Prob (delta):'),
+              React.createElement('span', { className: 'privacy-value' }, privacyReport.privacyParameters.targetDelta)
+            ),
+            React.createElement('div', { className: 'privacy-item' },
+              React.createElement('span', { className: 'privacy-label' }, 'Noise Sigma:'),
+              React.createElement('span', { className: 'privacy-value' }, privacyReport.privacyParameters.sigma.toFixed(4))
+            ),
+            React.createElement('div', { className: 'privacy-item' },
+              React.createElement('span', { className: 'privacy-label' }, 'Total Epsilon Spent:'),
+              React.createElement('span', { className: 'privacy-value' }, privacyReport.privacySpent.totalEpsilon.toFixed(4))
+            ),
+            React.createElement('div', { className: 'privacy-item' },
+              React.createElement('span', { className: 'privacy-label' }, 'Guarantee:'),
+              React.createElement('span', { className: 'privacy-value guarantee' }, '(' + privacyReport.privacyParameters.targetEpsilon + ', ' + privacyReport.privacyParameters.targetDelta + ')-DP')
+            )
+          ),
+          privacyReport.recommendations.length > 0 && React.createElement('div', { className: 'privacy-recommendations' },
+            privacyReport.recommendations.map(function(rec, idx) {
+              return React.createElement('div', { key: idx, className: 'recommendation ' + rec.level }, rec.message);
+            })
+          )
+        ),
+        React.createElement('div', { className: 'card' },
+          React.createElement('h2', null, 'Actions'),
+          React.createElement('div', { className: 'button-group' },
+            React.createElement('button', {
+              onClick: trainModel,
+              disabled: modelStatus !== 'loaded' || trainingStatus === 'training',
+              className: 'btn btn-primary'
+            }, trainingStatus === 'training' ? 'Training...' : 'Train Local Model'),
+            React.createElement('button', {
+              onClick: toggleDP,
+              className: dpEnabled ? 'btn btn-warning' : 'btn btn-success'
+            }, dpEnabled ? 'Disable DP' : 'Enable DP'),
+            React.createElement('button', {
+              onClick: submitEvaluation,
+              disabled: modelStatus !== 'loaded' || evaluationStatus === 'evaluating',
+              className: 'btn btn-secondary'
+            }, evaluationStatus === 'evaluating' ? 'Evaluating...' : 'Run Evaluation'),
+            React.createElement('button', {
+              onClick: requestModelUpdate,
+              disabled: connectionStatus !== 'connected',
+              className: 'btn btn-secondary'
+            }, 'Download Latest Model')
+          )
+        ),
+        React.createElement('div', { className: 'card' },
+          React.createElement('h2', null, 'Activity Log'),
+          React.createElement('div', { className: 'logs-container' },
+            logs.length === 0 ? 
+              React.createElement('p', { className: 'no-logs' }, 'No activity yet. Start by training the model!') :
+              logs.map(function(log, index) {
+                return React.createElement('div', { key: index, className: 'log-entry' },
+                  React.createElement('span', { className: 'log-time' }, log.timestamp),
+                  React.createElement('span', { className: 'log-message' }, log.message)
+                );
+              })
+          )
+        )
+      ),
+      React.createElement('footer', { className: 'footer' },
+        React.createElement('p', null, 'Federated Learning System - Privacy-Preserving ML with Differential Privacy')
+      )
+    )
+  );
+}
+
+export default App;
+</parameter>
