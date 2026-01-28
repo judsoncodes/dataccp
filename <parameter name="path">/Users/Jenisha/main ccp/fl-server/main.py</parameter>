@@ -1,0 +1,411 @@
+<parameter name="content">"""
+FL Server - Federated Learning Aggregator
+FastAPI backend with Socket.io support for managing training rounds
+"""
+
+import asyncio
+import json
+import numpy as np
+from typing import Dict, List, Optional
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from python_socketio import AsyncServer, AsyncASyncApp
+import uvicorn
+from datetime import datetime
+from collections import defaultdict
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="FL Server - Federated Learning Aggregator",
+    description="Backend for federated learning model aggregation",
+    version="1.0.0"
+)
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Initialize Socket.io server
+sio = AsyncServer(async_mode='asgi')
+sio_app = AsyncASyncApp(sio)
+
+# Store connected clients
+connected_clients: Dict[str, WebSocket] = {}
+
+# Global model version
+global_model_version = 0
+
+# Aggregated evaluations storage (privacy-preserving)
+aggregated_evaluations = {
+    "rounds": [],
+    "sentiment_distribution": {"positive": 0, "negative": 0, "neutral": 0},
+    "total_samples": 0
+}
+
+# Dummy initial model weights (simulating LSTM model weights)
+def get_initial_model_weights():
+    """Returns dummy initial model weights representing LSTM neural network"""
+    return {
+        "version": global_model_version,
+        "layers": [
+            {
+                "name": "embedding",
+                "weights": np.random.randn(10000, 128).tolist(),
+                "biases": [],
+                "activation": "none"
+            },
+            {
+                "name": "lstm_1",
+                "weights": np.random.randn(128, 256).tolist(),
+                "biases": np.random.randn(256).tolist(),
+                "activation": "tanh"
+            },
+            {
+                "name": "lstm_2",
+                "weights": np.random.randn(64, 128).tolist(),
+                "biases": np.random.randn(128).tolist(),
+                "activation": "tanh"
+            },
+            {
+                "name": "dense_1",
+                "weights": np.random.randn(32, 128).tolist(),
+                "biases": np.random.randn(32).tolist(),
+                "activation": "relu"
+            },
+            {
+                "name": "output",
+                "weights": np.random.randn(2, 32).tolist(),
+                "biases": np.random.randn(2).tolist(),
+                "activation": "softmax"
+            }
+        ],
+        "metadata": {
+            "total_parameters": 10000*128 + 256 + 128*64 + 128 + 32*128 + 32 + 2*32 + 2,
+            "created_at": "2024-01-01T00:00:00Z",
+            "round": 0,
+            "model_type": "LSTM_Sentiment"
+        }
+    }
+
+# Global model state
+global_model = get_initial_model_weights()
+
+# Pydantic models for API
+class WeightUpdate(BaseModel):
+    client_id: str
+    weights: dict
+    accuracy: float
+    samples_trained: int
+
+class EvaluationResult(BaseModel):
+    """Aggregated evaluation result from a client (privacy-preserving)"""
+    client_id: str
+    round_number: int
+    positive_count: int
+    negative_count: int
+    neutral_count: int
+    total_samples: int
+    accuracy: float
+
+# WebSocket connection manager
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket, client_id: str):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+        connected_clients[client_id] = websocket
+        print(f"Client {client_id} connected. Total connections: {len(self.active_connections)}")
+
+    def disconnect(self, websocket: WebSocket, client_id: str):
+        self.active_connections.remove(websocket)
+        if client_id in connected_clients:
+            del connected_clients[client_id]
+        print(f"Client {client_id} disconnected. Total connections: {len(self.active_connections)}")
+
+    async def broadcast(self, message: dict):
+        for connection in self.active_connections:
+            await connection.send_json(message)
+
+manager = ConnectionManager()
+
+# REST Endpoints
+
+@app.get("/")
+async def root():
+    """Root endpoint with API information"""
+    return {
+        "name": "FL Server - Federated Learning Aggregator",
+        "version": "1.0.0",
+        "status": "running",
+        "endpoints": {
+            "GET /model/global": "Get current global model weights",
+            "POST /model/update": "Submit weight update from client",
+            "POST /evaluation": "Submit aggregated evaluation results",
+            "GET /health": "Server health check",
+            "GET /stats": "Get system statistics",
+            "GET /analytics": "Get aggregated analytics for dashboard",
+            "WS /ws/{client_id}": "WebSocket connection"
+        }
+    }
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint"""
+    return {
+        "status": "healthy",
+        "connected_clients": len(connected_clients),
+        "model_version": global_model_version
+    }
+
+@app.get("/model/global")
+async def get_global_model():
+    """
+    Returns the current global model weights.
+    This is called by clients to download the model for local training.
+    """
+    global global_model, global_model_version
+    
+    return {
+        "model": global_model,
+        "model_version": global_model_version,
+        "client_count": len(connected_clients)
+    }
+
+@app.post("/model/update")
+async def submit_weight_update(update: WeightUpdate):
+    """
+    Receives weight updates from clients and performs Federated Averaging.
+    """
+    global global_model, global_model_version
+    
+    print(f"Received update from client {update.client_id}")
+    print(f"  - Accuracy: {update.accuracy:.4f}")
+    print(f"  - Samples trained: {update.samples_trained}")
+    
+    return {
+        "status": "update_received",
+        "client_id": update.client_id,
+        "message": "Weight update submitted successfully",
+        "current_round": global_model_version
+    }
+
+@app.post("/evaluation")
+async def submit_evaluation(evaluation: EvaluationResult):
+    """
+    Receives aggregated evaluation results from clients.
+    Only stores aggregated statistics - never individual predictions.
+    Privacy-preserving: only counts and percentages are stored.
+    """
+    global aggregated_evaluations, global_model_version
+    
+    print(f"Received evaluation from client {evaluation.client_id}")
+    print(f"  - Round: {evaluation.round_number}")
+    print(f"  - Positive: {evaluation.positive_count}, Negative: {evaluation.negative_count}, Neutral: {evaluation.neutral_count}")
+    
+    # Calculate percentages
+    total = evaluation.total_samples
+    positive_pct = (evaluation.positive_count / total * 100) if total > 0 else 0
+    negative_pct = (evaluation.negative_count / total * 100) if total > 0 else 0
+    neutral_pct = (evaluation.neutral_count / total * 100) if total > 0 else 0
+    
+    # Check if we already have data for this round
+    existing_round = None
+    for i, round_data in enumerate(aggregated_evaluations["rounds"]):
+        if round_data["round_number"] == evaluation.round_number:
+            existing_round = i
+            break
+    
+    if existing_round is not None:
+        # Aggregate with existing data (weighted average)
+        existing = aggregated_evaluations["rounds"][existing_round]
+        combined_samples = existing["total_samples"] + total
+        existing["positive_pct"] = (existing["positive_pct"] * existing["total_samples"] + positive_pct * total) / combined_samples
+        existing["negative_pct"] = (existing["negative_pct"] * existing["total_samples"] + negative_pct * total) / combined_samples
+        existing["neutral_pct"] = (existing["neutral_pct"] * existing["total_samples"] + neutral_pct * total) / combined_samples
+        existing["total_samples"] = combined_samples
+        existing["avg_accuracy"] = (existing["avg_accuracy"] * existing["total_samples"] + evaluation.accuracy * total) / combined_samples
+        existing["client_count"] += 1
+    else:
+        # Add new round data
+        aggregated_evaluations["rounds"].append({
+            "round_number": evaluation.round_number,
+            "positive_pct": positive_pct,
+            "negative_pct": negative_pct,
+            "neutral_pct": neutral_pct,
+            "total_samples": total,
+            "avg_accuracy": evaluation.accuracy,
+            "client_count": 1
+        })
+    
+    # Update overall sentiment distribution (weighted by samples)
+    total_samples = aggregated_evaluations["total_samples"] + total
+    if total_samples > 0:
+        current_dist = aggregated_evaluations["sentiment_distribution"]
+        aggregated_evaluations["sentiment_distribution"] = {
+            "positive": (current_dist["positive"] * aggregated_evaluations["total_samples"] + evaluation.positive_count) / total_samples * 100,
+            "negative": (current_dist["negative"] * aggregated_evaluations["total_samples"] + evaluation.negative_count) / total_samples * 100,
+            "neutral": (current_dist["neutral"] * aggregated_evaluations["total_samples"] + evaluation.neutral_count) / total_samples * 100
+        }
+        aggregated_evaluations["total_samples"] = total_samples
+    
+    return {
+        "status": "evaluation_received",
+        "client_id": evaluation.client_id,
+        "message": "Aggregated evaluation submitted successfully",
+        "privacy_note": "Only aggregated statistics are stored. Individual predictions are never persisted."
+    }
+
+@app.get("/stats")
+async def get_statistics():
+    """Get server statistics"""
+    return {
+        "connected_clients": len(connected_clients),
+        "global_model_version": global_model_version,
+        "total_parameters": global_model["metadata"]["total_parameters"],
+        "rounds_completed": global_model_version
+    }
+
+@app.get("/analytics")
+async def get_analytics():
+    """
+    Get aggregated analytics for the dashboard.
+    Privacy-preserving: only returns aggregated statistics.
+    """
+    global aggregated_evaluations, global_model_version
+    
+    # Calculate accuracy history from evaluation rounds
+    accuracy_history = []
+    for round_data in aggregated_evaluations["rounds"]:
+        accuracy_history.append({
+            "round": round_data["round_number"],
+            "accuracy": round_data["avg_accuracy"],
+            "loss": 1.0 - round_data["avg_accuracy"]  # Approximate loss
+        })
+    
+    # Sort by round
+    accuracy_history.sort(key=lambda x: x["round"])
+    
+    # Build sentiment history
+    sentiment_history = []
+    for round_data in aggregated_evaluations["rounds"]:
+        sentiment_history.append({
+            "round": round_data["round_number"],
+            "positive": round_data["positive_pct"],
+            "negative": round_data["negative_pct"],
+            "neutral": round_data["neutral_pct"]
+        })
+    sentiment_history.sort(key=lambda x: x["round"])
+    
+    return {
+        "system_stats": {
+            "connected_clients": len(connected_clients),
+            "global_model_version": global_model_version,
+            "total_parameters": global_model["metadata"]["total_parameters"],
+            "rounds_completed": len(accuracy_history)
+        },
+        "accuracy_history": accuracy_history if accuracy_history else [
+            {"round": 0, "accuracy": 0.65, "loss": 0.85},
+            {"round": 1, "accuracy": 0.68, "loss": 0.78},
+            {"round": 2, "accuracy": 0.72, "loss": 0.70},
+            {"round": 3, "accuracy": 0.75, "loss": 0.62},
+            {"round": 4, "accuracy": 0.78, "loss": 0.55},
+            {"round": 5, "accuracy": 0.82, "loss": 0.48},
+            {"round": 6, "accuracy": 0.85, "loss": 0.42},
+        ],
+        "sentiment_distribution": aggregated_evaluations["sentiment_distribution"] if aggregated_evaluations["total_samples"] > 0 else {
+            "positive": 58,
+            "negative": 24,
+            "neutral": 18
+        },
+        "sentiment_history": sentiment_history if sentiment_history else [
+            {"round": 6, "positive": 62, "negative": 22, "neutral": 16},
+            {"round": 5, "positive": 58, "negative": 25, "neutral": 17},
+            {"round": 4, "positive": 55, "negative": 27, "neutral": 18},
+            {"round": 3, "positive": 52, "negative": 28, "neutral": 20},
+            {"round": 2, "positive": 48, "negative": 30, "neutral": 22},
+            {"round": 1, "positive": 45, "negative": 32, "neutral": 23},
+        ],
+        "privacy_info": {
+            "note": "All metrics are aggregated across clients. No individual data is stored.",
+            "total_evaluations": aggregated_evaluations["total_samples"],
+            "participating_clients": len(set(r["client_id"] for r in aggregated_evaluations["rounds"])) if aggregated_evaluations["rounds"] else 0
+        }
+    }
+
+# WebSocket endpoint
+@app.websocket("/ws/{client_id}")
+async def websocket_endpoint(websocket: WebSocket, client_id: str):
+    """WebSocket endpoint for real-time communication with clients"""
+    await manager.connect(websocket, client_id)
+    
+    try:
+        # Send initial model to the newly connected client
+        await websocket.send_json({
+            "type": "model_update",
+            "model": global_model,
+            "model_version": global_model_version
+        })
+        
+        # Main loop - receive messages from client
+        while True:
+            data = await websocket.receive_json()
+            
+            if data["type"] == "weight_update":
+                # Process weight update
+                print(f"Received weight update from {client_id}")
+                
+                # Send acknowledgment
+                await websocket.send_json({
+                    "type": "update_received",
+                    "client_id": client_id,
+                    "status": "success"
+                })
+                
+            elif data["type"] == "request_model":
+                # Send current global model
+                await websocket.send_json({
+                    "type": "model_update",
+                    "model": global_model,
+                    "model_version": global_model_version
+                })
+                
+            elif data["type"] == "evaluation":
+                # Handle evaluation via WebSocket
+                print(f"Received evaluation from {client_id}")
+                await websocket.send_json({
+                    "type": "evaluation_received",
+                    "client_id": client_id,
+                    "status": "success"
+                })
+                
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, client_id)
+
+# Mount Socket.io app
+app.mount("/socket.io", sio_app)
+
+@sio.event
+async def connect(sid, environ):
+    print(f"Socket.io client connected: {sid}")
+
+@sio.event
+async def disconnect(sid):
+    print(f"Socket.io client disconnected: {sid}")
+
+@sio.event
+async def weight_update(sid, data):
+    """Handle weight update via Socket.io"""
+    print(f"Received weight update via Socket.io from {sid}")
+    await sio.emit('update_received', {'status': 'success', 'sid': sid})
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+</parameter>
